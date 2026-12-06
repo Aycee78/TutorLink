@@ -1,0 +1,11 @@
+USE tutorlink;
+CREATE INDEX idx_slots_date_status    ON availability_slots (slot_date, slot_status);
+CREATE INDEX idx_slots_subject_date   ON availability_slots (subject_id, slot_date);
+CREATE INDEX idx_bookings_tutee_status ON bookings (tutee_id, booking_status);
+CREATE INDEX idx_bookings_slot_status  ON bookings (slot_id, booking_status);
+CREATE INDEX idx_apps_status           ON tutor_applications (status, applied_at);
+CREATE INDEX idx_vh_tutor_status       ON volunteer_hours (tutor_id, verification_status);
+CREATE INDEX idx_noshow_tutee_time     ON no_show_log (tutee_id, logged_at);
+CREATE INDEX idx_audit_table_record    ON audit_log (table_name, record_id);
+CREATE INDEX idx_audit_changed_at      ON audit_log (changed_at);
+CREATE INDEX idx_users_name            ON users (last_name, first_name);
