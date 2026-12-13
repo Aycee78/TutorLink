@@ -1,3 +1,5 @@
-full_name,email,student_no
-Mika Alvarez,malvarez@pup.edu.ph,2024-00301
-Dan Cruz,dcruz@pup.edu.ph,2024-00302
+school_id,first_name,last_name,email
+2024-00301,Mika,Alvarez,malvarez@pup.edu.ph
+2024-00302,Dan,Cruz,dcruz@pup.edu.ph
+2024-00303,Bad,Email,not-an-email
+2024-00201,Dup,School,dupschool@pup.edu.ph
