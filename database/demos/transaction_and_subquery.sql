@@ -1,10 +1,14 @@
 -- transaction_and_subquery.sql | Developer | IV: Subqueries and Transactions
 -- Run in your SQL client AFTER ./build.sh and 03_sample_data.sql.
--- Fill in these ids from 03_sample_data.sql before running Part 2:
-SET @tutee      = 2;   -- an Active tutee with no booking on the slots below, not blocked
-SET @slot_open  = 2;   -- a future slot with at least one free seat
-SET @slot_full  = 1;   -- a future slot where seats_taken = max_tutees
+-- Ids below match 03_sample_data.sql: slot 5 = open (3 seats, 0 taken), slot 1 = full (3/3), tutee 5 = Kyla.
+SET @tutee      = 5;
+SET @slot_open  = 5;
+SET @slot_full  = 1;
 USE tutorlink;
+
+-- If the sample dates have already passed, move the open slot to 2 days from now so booking is allowed.
+UPDATE availability_slots SET slot_date = CURDATE() + INTERVAL 2 DAY
+ WHERE slot_id = @slot_open AND TIMESTAMP(slot_date, start_time) <= NOW();
 
 -- ======================= PART 1: SUBQUERIES =======================
 
@@ -16,14 +20,14 @@ JOIN availability_slots s  ON s.slot_id    = b.slot_id
 GROUP BY s.tutor_id
 HAVING AVG(f.rating) > (SELECT AVG(rating) FROM feedback);
 
--- 2) Correlated subquery: does the stored seats_taken match the real number of active bookings?
+-- 2) Correlated subquery: does the stored seats_taken match the real number of non-cancelled bookings (Booked, Completed, No-Show all hold a seat)?
 --    (Should return no rows. Any row = the counter drifted.)
 SELECT s.slot_id, s.seats_taken,
        (SELECT COUNT(*) FROM bookings b
-         WHERE b.slot_id = s.slot_id AND b.booking_status = 'Booked') AS actual_booked
+         WHERE b.slot_id = s.slot_id AND b.booking_status <> 'Cancelled') AS actual_booked
 FROM availability_slots s
 WHERE s.seats_taken <> (SELECT COUNT(*) FROM bookings b
-                         WHERE b.slot_id = s.slot_id AND b.booking_status = 'Booked');
+                         WHERE b.slot_id = s.slot_id AND b.booking_status <> 'Cancelled');
 
 -- 3) NOT EXISTS + subquery on Roles: tutees who have never booked anything.
 SELECT u.user_id, u.first_name, u.last_name

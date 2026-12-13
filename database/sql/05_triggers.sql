@@ -81,7 +81,7 @@ BEGIN
     ELSEIF OLD.attendance_status = 'Absent' AND NEW.attendance_status <> 'Absent' THEN
         SELECT tutee_id INTO v_tutee FROM bookings WHERE booking_id = NEW.booking_id;
         UPDATE bookings SET booking_status = 'Completed' WHERE booking_id = NEW.booking_id;
-        UPDATE users SET no_show_count = GREATEST(IFNULL(no_show_count, 0) - 1, 0)
+        UPDATE users SET no_show_count = IF(no_show_count > 0, no_show_count - 1, 0)   -- column is UNSIGNED: never go below 0
          WHERE user_id = v_tutee;
     END IF;
 END$$
