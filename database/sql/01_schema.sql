@@ -2,13 +2,13 @@ CREATE DATABASE IF NOT EXISTS tutorlink;
 USE tutorlink;
 
 CREATE TABLE roles (
-    role_id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    role_id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
     role_name VARCHAR(20) NOT NULL UNIQUE
 );
 
 CREATE TABLE users (
-    user_id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    role_id INT UNSIGNED NOT NULL,
+    user_id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    role_id INT NOT NULL,
     school_id VARCHAR(20) NOT NULL UNIQUE,
     first_name VARCHAR(50) NOT NULL,
     last_name VARCHAR(50) NOT NULL,
@@ -16,7 +16,7 @@ CREATE TABLE users (
     password_hash VARCHAR(255) NOT NULL,
     phone VARCHAR(20) NULL,
     account_status ENUM('Active','Suspended','Deactivated') NOT NULL DEFAULT 'Active',
-    no_show_count INT UNSIGNED NOT NULL DEFAULT 0,
+    no_show_count INT NOT NULL DEFAULT 0,
     blocked_until DATETIME NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -25,7 +25,7 @@ CREATE TABLE users (
 );
 
 CREATE TABLE subjects (
-    subject_id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    subject_id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
     subject_code VARCHAR(15) NOT NULL UNIQUE,
     subject_name VARCHAR(100) NOT NULL,
     department VARCHAR(60) NOT NULL,
@@ -33,13 +33,13 @@ CREATE TABLE subjects (
 );
 
 CREATE TABLE tutor_applications (
-    application_id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    applicant_id INT UNSIGNED NOT NULL,
-    subject_id INT UNSIGNED NOT NULL,
+    application_id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    applicant_id INT NOT NULL,
+    subject_id INT NOT NULL,
     grade_in_subject DECIMAL(3,2) NOT NULL CHECK (grade_in_subject BETWEEN 1.00 AND 5.00),
     statement VARCHAR(500) NULL,
     status ENUM('Pending','Approved','Rejected') NOT NULL DEFAULT 'Pending',
-    reviewed_by INT UNSIGNED NULL,
+    reviewed_by INT NULL,
     reviewed_at DATETIME NULL,
     remarks VARCHAR(255) NULL,
     applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -55,8 +55,8 @@ CREATE TABLE tutor_applications (
 );
 
 CREATE TABLE tutor_subjects (
-    tutor_id INT UNSIGNED NOT NULL,
-    subject_id INT UNSIGNED NOT NULL,
+    tutor_id INT NOT NULL,
+    subject_id INT NOT NULL,
     approved_on DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (tutor_id, subject_id),
     FOREIGN KEY (tutor_id) REFERENCES users (user_id),
@@ -64,16 +64,16 @@ CREATE TABLE tutor_subjects (
 );
 
 CREATE TABLE availability_slots (
-    slot_id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    tutor_id INT UNSIGNED NOT NULL,
-    subject_id INT UNSIGNED NOT NULL,
+    slot_id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    tutor_id INT NOT NULL,
+    subject_id INT NOT NULL,
     slot_date DATE NOT NULL,
     start_time TIME NOT NULL,
     end_time TIME NOT NULL,
     delivery_mode ENUM('Room','Online') NOT NULL,
     location_or_link VARCHAR(255) NOT NULL,
-    max_tutees INT UNSIGNED NOT NULL DEFAULT 1 CHECK (max_tutees BETWEEN 1 AND 10),
-    seats_taken INT UNSIGNED NOT NULL DEFAULT 0,
+    max_tutees INT NOT NULL DEFAULT 1 CHECK (max_tutees BETWEEN 1 AND 10),
+    seats_taken INT NOT NULL DEFAULT 0,
     slot_status ENUM('Open','Full','Cancelled','Completed') NOT NULL DEFAULT 'Open',
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (tutor_id, slot_date, start_time),
@@ -85,9 +85,9 @@ CREATE TABLE availability_slots (
 );
 
 CREATE TABLE bookings (
-    booking_id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    slot_id INT UNSIGNED NOT NULL,
-    tutee_id INT UNSIGNED NOT NULL,
+    booking_id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    slot_id INT NOT NULL,
+    tutee_id INT NOT NULL,
     booking_status ENUM('Booked','Cancelled','Completed','No-Show') NOT NULL DEFAULT 'Booked',
     booked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     cancelled_at DATETIME NULL,
@@ -103,10 +103,10 @@ CREATE TABLE bookings (
 );
 
 CREATE TABLE attendance (
-    attendance_id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    booking_id INT UNSIGNED NOT NULL UNIQUE,
+    attendance_id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    booking_id INT NOT NULL UNIQUE,
     attendance_status ENUM('Present','Absent','Late') NOT NULL,
-    marked_by INT UNSIGNED NOT NULL,
+    marked_by INT NOT NULL,
     marked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     remarks VARCHAR(255) NULL,
     FOREIGN KEY (booking_id) REFERENCES bookings (booking_id),
@@ -114,21 +114,21 @@ CREATE TABLE attendance (
 );
 
 CREATE TABLE feedback (
-    feedback_id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    booking_id INT UNSIGNED NOT NULL UNIQUE,
-    rating INT UNSIGNED NOT NULL CHECK (rating BETWEEN 1 AND 5),
+    feedback_id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    booking_id INT NOT NULL UNIQUE,
+    rating INT NOT NULL CHECK (rating BETWEEN 1 AND 5),
     comments VARCHAR(500) NULL,
     submitted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (booking_id) REFERENCES bookings (booking_id)
 );
 
 CREATE TABLE volunteer_hours (
-    credit_id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    tutor_id INT UNSIGNED NOT NULL,
-    slot_id INT UNSIGNED NOT NULL UNIQUE,
+    credit_id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    tutor_id INT NOT NULL,
+    slot_id INT NOT NULL UNIQUE,
     hours_credited DECIMAL(4,2) NOT NULL CHECK (hours_credited > 0 AND hours_credited <= 8),
     verification_status ENUM('Pending','Verified','Rejected') NOT NULL DEFAULT 'Pending',
-    verified_by INT UNSIGNED NULL,
+    verified_by INT NULL,
     credited_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     verified_at DATETIME NULL,
     CONSTRAINT chk_vh_verify CHECK (
@@ -142,7 +142,7 @@ CREATE TABLE volunteer_hours (
 );
 
 CREATE TABLE audit_log (
-    audit_id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    audit_id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
     table_name VARCHAR(64) NOT NULL,
     record_id VARCHAR(64) NOT NULL,
     action_type ENUM('INSERT','UPDATE','DELETE') NOT NULL,
@@ -153,7 +153,7 @@ CREATE TABLE audit_log (
 );
 
 CREATE TABLE import_staging (
-    staging_id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    staging_id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
     import_type ENUM('ClassList','SubjectCatalog') NOT NULL,
     school_id VARCHAR(20) NULL,
     first_name VARCHAR(50) NULL,
