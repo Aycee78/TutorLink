@@ -1,3 +1,4 @@
-subject_code,subject_name
-CHEM101,General Chemistry
-ECON101,Microeconomics
+subject_code,subject_name,department
+CHEM101,General Chemistry,Chemistry
+ECON101,Microeconomics,Economics
+MATH101,Calculus I,Mathematics
