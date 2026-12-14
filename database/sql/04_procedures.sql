@@ -9,6 +9,10 @@ DROP PROCEDURE IF EXISTS sp_cancel_booking;
 DROP PROCEDURE IF EXISTS sp_rebook_slot;
 DROP PROCEDURE IF EXISTS sp_book_core;
 DROP PROCEDURE IF EXISTS sp_cancel_core;
+DROP PROCEDURE IF EXISTS sp_apply_tutor;
+DROP PROCEDURE IF EXISTS sp_review_application;
+DROP PROCEDURE IF EXISTS sp_credit_volunteer_hours;
+DROP PROCEDURE IF EXISTS sp_verify_volunteer_hours;
 
 DELIMITER $$
 
@@ -25,6 +29,7 @@ BEGIN
     DECLARE v_start     DATETIME;
     DECLARE v_blocked   DATETIME;
     DECLARE v_acct      VARCHAR(20);
+    DECLARE v_role      VARCHAR(20);   -- CHANGE 3: role of the person booking
     DECLARE v_bid       INT DEFAULT NULL;
     DECLARE v_bstat     VARCHAR(20) DEFAULT NULL;
     DECLARE v_new_seats INT;
@@ -53,12 +58,21 @@ BEGIN
     END IF;
 
     -- 2) Is the tutee allowed to book?
-    SELECT account_status, blocked_until INTO v_acct, v_blocked
-      FROM users WHERE user_id = p_tutee_id;
+    -- >>>>>>>>>> CHANGE 3 (MODIFIED): only a Tutee can book a session
+    -- WHAT: also reads the user's role and refuses anyone who is not a Tutee.
+    -- WHY : before, a tutor or an adviser could book a seat (found in testing). Feature 5 says "a tutee books a slot".
+    --       To let tutors book too, change the test to: v_role = 'Adviser'.
+    SELECT u.account_status, u.blocked_until, r.role_name INTO v_acct, v_blocked, v_role
+      FROM users u JOIN roles r ON r.role_id = u.role_id
+     WHERE u.user_id = p_tutee_id;
 
     IF v_acct IS NULL THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Tutee does not exist';
     END IF;
+    IF v_role <> 'Tutee' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Only a tutee can book a session';
+    END IF;
+    -- <<<<<<<<<< END CHANGE 3
     IF v_acct <> 'Active' THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Account is not active';
     END IF;
@@ -208,5 +222,237 @@ BEGIN
 
     COMMIT;
 END$$
+
+-- >>>>>>>>>> CHANGE 4 (NEW): sp_apply_tutor
+-- WHAT: A student applies to tutor a subject. A previously Rejected application is reset to Pending (one UPDATE, so chk_app_review passes).
+-- WHY : Feature 2 had no way to apply. UNIQUE (applicant_id, subject_id) blocks a second row, so re-applying must update the rejected row.
+CREATE PROCEDURE sp_apply_tutor(IN p_applicant_id INT, IN p_subject_id INT,
+                                 IN p_grade DECIMAL(3,2), IN p_statement VARCHAR(500))
+BEGIN
+    DECLARE v_role   VARCHAR(20)  DEFAULT NULL;
+    DECLARE v_active INT          DEFAULT NULL;
+    DECLARE v_app_id INT          DEFAULT NULL;
+    DECLARE v_status VARCHAR(20)  DEFAULT NULL;
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+
+    START TRANSACTION;
+
+    SELECT r.role_name INTO v_role
+      FROM users u JOIN roles r ON r.role_id = u.role_id
+     WHERE u.user_id = p_applicant_id;
+    IF v_role IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Applicant does not exist';
+    END IF;
+    IF v_role = 'Adviser' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'An adviser cannot apply to be a tutor';
+    END IF;
+    IF p_grade < 1.00 OR p_grade > 5.00 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Grade must be between 1.00 and 5.00';
+    END IF;
+
+    SELECT is_active INTO v_active FROM subjects WHERE subject_id = p_subject_id;
+    IF v_active IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Subject does not exist';
+    END IF;
+    IF v_active = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Subject is not open for tutoring';
+    END IF;
+    IF EXISTS (SELECT 1 FROM tutor_subjects WHERE tutor_id = p_applicant_id AND subject_id = p_subject_id) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Already an approved tutor for this subject';
+    END IF;
+
+    SELECT application_id, status INTO v_app_id, v_status
+      FROM tutor_applications
+     WHERE applicant_id = p_applicant_id AND subject_id = p_subject_id
+       FOR UPDATE;
+
+    IF v_status IN ('Pending', 'Approved') THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'An application for this subject already exists';
+    END IF;
+
+    IF v_status = 'Rejected' THEN
+        UPDATE tutor_applications
+           SET status = 'Pending', grade_in_subject = p_grade, statement = p_statement,
+               reviewed_by = NULL, reviewed_at = NULL, remarks = NULL, applied_at = NOW()
+         WHERE application_id = v_app_id;
+    ELSE
+        INSERT INTO tutor_applications (applicant_id, subject_id, grade_in_subject, statement)
+        VALUES (p_applicant_id, p_subject_id, p_grade, p_statement);
+    END IF;
+
+    COMMIT;
+END$$
+-- <<<<<<<<<< END CHANGE 4
+
+-- >>>>>>>>>> CHANGE 5 (NEW): sp_review_application
+-- WHAT: The adviser approves or rejects an application. Approval inserts the tutor_subjects row and promotes a Tutee to Tutor, all in one transaction.
+-- WHY : Feature 2: before, approving only changed the status. The tutor was never linked to the subject, so they could not post slots (test: 0 rows in tutor_subjects).
+CREATE PROCEDURE sp_review_application(IN p_application_id INT, IN p_adviser_id INT,
+                                        IN p_decision VARCHAR(10), IN p_remarks VARCHAR(255))
+BEGIN
+    DECLARE v_role      VARCHAR(20) DEFAULT NULL;
+    DECLARE v_status    VARCHAR(20) DEFAULT NULL;
+    DECLARE v_applicant INT         DEFAULT NULL;
+    DECLARE v_subject   INT         DEFAULT NULL;
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+
+    START TRANSACTION;
+
+    IF p_decision NOT IN ('Approved', 'Rejected') THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Decision must be Approved or Rejected';
+    END IF;
+
+    SELECT r.role_name INTO v_role
+      FROM users u JOIN roles r ON r.role_id = u.role_id
+     WHERE u.user_id = p_adviser_id;
+    IF v_role IS NULL OR v_role <> 'Adviser' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Only an adviser can review applications';
+    END IF;
+
+    SELECT status, applicant_id, subject_id INTO v_status, v_applicant, v_subject
+      FROM tutor_applications WHERE application_id = p_application_id FOR UPDATE;
+    IF v_status IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Application does not exist';
+    END IF;
+    IF v_status <> 'Pending' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Application was already reviewed';
+    END IF;
+    IF p_decision = 'Rejected' AND (p_remarks IS NULL OR TRIM(p_remarks) = '') THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A rejection needs a reason in remarks';
+    END IF;
+
+    -- status, reviewer and time change in ONE statement so chk_app_review is satisfied
+    UPDATE tutor_applications
+       SET status = p_decision, reviewed_by = p_adviser_id, reviewed_at = NOW(), remarks = p_remarks
+     WHERE application_id = p_application_id;
+
+    IF p_decision = 'Approved' THEN
+        INSERT INTO tutor_subjects (tutor_id, subject_id) VALUES (v_applicant, v_subject);
+        UPDATE users
+           SET role_id = (SELECT role_id FROM roles WHERE role_name = 'Tutor')
+         WHERE user_id = v_applicant
+           AND role_id = (SELECT role_id FROM roles WHERE role_name = 'Tutee');
+    END IF;
+
+    COMMIT;
+END$$
+-- <<<<<<<<<< END CHANGE 5
+
+-- >>>>>>>>>> CHANGE 6 (NEW): sp_credit_volunteer_hours
+-- WHAT: A tutor claims volunteer hours for a finished session. Checks ownership, that the session ended, that someone attended and that it was not credited before; then inserts the credit and marks the slot Completed in one transaction.
+-- WHY : Feature 10 says hours are credited by a stored procedure. The sample data inserted credits by hand, so the real workflow did not exist.
+CREATE PROCEDURE sp_credit_volunteer_hours(IN p_tutor_id INT, IN p_slot_id INT)
+BEGIN
+    DECLARE v_slot_tutor INT          DEFAULT NULL;
+    DECLARE v_start      DATETIME;
+    DECLARE v_end        DATETIME;
+    DECLARE v_slot_stat  VARCHAR(20);
+    DECLARE v_credit     INT          DEFAULT NULL;
+    DECLARE v_attended   INT          DEFAULT 0;
+    DECLARE v_hours      DECIMAL(4,2);
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+
+    START TRANSACTION;
+
+    SELECT tutor_id, TIMESTAMP(slot_date, start_time), TIMESTAMP(slot_date, end_time), slot_status
+      INTO v_slot_tutor, v_start, v_end, v_slot_stat
+      FROM availability_slots WHERE slot_id = p_slot_id FOR UPDATE;
+
+    IF v_slot_tutor IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Slot does not exist';
+    END IF;
+    IF v_slot_tutor <> p_tutor_id THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Only the tutor of this session can claim its hours';
+    END IF;
+    IF v_slot_stat = 'Cancelled' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A cancelled session earns no hours';
+    END IF;
+    IF v_end > NOW() THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'The session has not ended yet';
+    END IF;
+
+    SELECT credit_id INTO v_credit FROM volunteer_hours WHERE slot_id = p_slot_id;
+    IF v_credit IS NOT NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Hours were already credited for this session';
+    END IF;
+
+    SELECT COUNT(*) INTO v_attended
+      FROM bookings b JOIN attendance a ON a.booking_id = b.booking_id
+     WHERE b.slot_id = p_slot_id AND a.attendance_status IN ('Present', 'Late');
+    IF v_attended = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'No tutee attended, so there are no hours to credit';
+    END IF;
+
+    SET v_hours = LEAST(TIMESTAMPDIFF(MINUTE, v_start, v_end) / 60, 8);
+
+    INSERT INTO volunteer_hours (tutor_id, slot_id, hours_credited)
+    VALUES (p_tutor_id, p_slot_id, v_hours);
+
+    UPDATE availability_slots SET slot_status = 'Completed' WHERE slot_id = p_slot_id;
+
+    COMMIT;
+
+    SELECT LAST_INSERT_ID() AS credit_id, v_hours AS hours_credited, 'Pending' AS verification_status;
+END$$
+-- <<<<<<<<<< END CHANGE 6
+
+-- >>>>>>>>>> CHANGE 7 (NEW): sp_verify_volunteer_hours
+-- WHAT: The adviser verifies or rejects a pending credit; verifier and time are set in the same UPDATE.
+-- WHY : chk_vh_verify demands verified_by and verified_at for any non-Pending credit, and only an adviser should be able to verify (feature 10, certification export).
+CREATE PROCEDURE sp_verify_volunteer_hours(IN p_credit_id INT, IN p_adviser_id INT, IN p_decision VARCHAR(10))
+BEGIN
+    DECLARE v_role   VARCHAR(20) DEFAULT NULL;
+    DECLARE v_status VARCHAR(20) DEFAULT NULL;
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+
+    START TRANSACTION;
+
+    IF p_decision NOT IN ('Verified', 'Rejected') THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Decision must be Verified or Rejected';
+    END IF;
+
+    SELECT r.role_name INTO v_role
+      FROM users u JOIN roles r ON r.role_id = u.role_id
+     WHERE u.user_id = p_adviser_id;
+    IF v_role IS NULL OR v_role <> 'Adviser' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Only an adviser can verify volunteer hours';
+    END IF;
+
+    SELECT verification_status INTO v_status
+      FROM volunteer_hours WHERE credit_id = p_credit_id FOR UPDATE;
+    IF v_status IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Credit does not exist';
+    END IF;
+    IF v_status <> 'Pending' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'This credit was already decided';
+    END IF;
+
+    UPDATE volunteer_hours
+       SET verification_status = p_decision, verified_by = p_adviser_id, verified_at = NOW()
+     WHERE credit_id = p_credit_id;
+
+    COMMIT;
+END$$
+-- <<<<<<<<<< END CHANGE 7
 
 DELIMITER ;

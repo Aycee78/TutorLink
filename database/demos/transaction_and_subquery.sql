@@ -86,3 +86,30 @@ SELECT booking_id, topic_notes FROM bookings WHERE booking_id = @bid;   -- 'step
 
 -- Cleanup for the next run
 CALL sp_cancel_booking(@bid, @tutee);
+
+-- ======================= PART 3: ERROR HANDLING AND WORKFLOWS =======================
+-- Run one statement at a time on a fresh ./build.sh. Lines marked "expect" must FAIL.
+CALL sp_book_slot(2, 5, NULL);        -- expect: Only a tutee can book a session
+INSERT INTO attendance (booking_id, attendance_status, marked_by) VALUES (8, 'Present', 6);   -- expect: Only the tutor of this session
+INSERT INTO feedback (booking_id, rating) VALUES (9, 5);                                      -- expect: only for a completed session
+INSERT INTO availability_slots (tutor_id, subject_id, slot_date, start_time, end_time, delivery_mode, location_or_link)
+SELECT tutor_id, subject_id, slot_date, ADDTIME(start_time, '00:30:00'), end_time, 'Room', 'R1'
+  FROM availability_slots WHERE slot_id = 4;                                                  -- expect: overlaps
+
+-- Tutor application: apply, then the adviser (user 1) approves. The tutee becomes a tutor.
+CALL sp_apply_tutor(10, 2, 1.50, 'I can help with programming.');
+SET @app = (SELECT application_id FROM tutor_applications WHERE applicant_id = 10 AND subject_id = 2);
+CALL sp_review_application(@app, 1, 'Approved', NULL);
+SELECT * FROM tutor_subjects WHERE tutor_id = 10;
+
+-- Volunteer hours: a finished session, attendance, claim, then verify.
+INSERT INTO availability_slots (tutor_id, subject_id, slot_date, start_time, end_time, delivery_mode, location_or_link, seats_taken)
+VALUES (11, 2, CURDATE() - INTERVAL 1 DAY, '09:00', '11:00', 'Room', 'Room 101', 1);
+SET @slot = LAST_INSERT_ID();
+INSERT INTO bookings (slot_id, tutee_id) VALUES (@slot, 6);
+INSERT INTO attendance (booking_id, attendance_status, marked_by) VALUES (LAST_INSERT_ID(), 'Present', 11);
+CALL sp_credit_volunteer_hours(11, @slot);
+SET @credit = (SELECT credit_id FROM volunteer_hours WHERE slot_id = @slot);
+CALL sp_verify_volunteer_hours(@credit, 1, 'Verified');
+CALL sp_credit_volunteer_hours(11, @slot);   -- expect: already credited
+SELECT table_name, action_type, new_values FROM audit_log ORDER BY audit_id DESC LIMIT 6;
