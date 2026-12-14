@@ -1,4 +1,3 @@
-DROP DATABASE IF EXISTS tutorlink;
 CREATE DATABASE IF NOT EXISTS tutorlink;
 USE tutorlink;
 
