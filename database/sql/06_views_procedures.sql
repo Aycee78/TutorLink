@@ -77,9 +77,23 @@ JOIN users u ON u.user_id = v.tutor_id
 WHERE v.verification_status = 'Verified'
 GROUP BY u.user_id, u.school_id, u.first_name, u.last_name;
 
+-- 6. Average rating per tutor (tutors with no reviews yet show 0 reviews and a NULL average)
+CREATE OR REPLACE VIEW v_tutor_ratings AS
+SELECT u.user_id AS tutor_id,
+       CONCAT(u.first_name, ' ', u.last_name) AS tutor_name,
+       COUNT(f.feedback_id)   AS total_reviews,
+       ROUND(AVG(f.rating), 2) AS average_rating
+FROM users u
+JOIN roles r ON r.role_id = u.role_id AND r.role_name = 'Tutor'
+LEFT JOIN availability_slots a ON a.tutor_id = u.user_id
+LEFT JOIN bookings b           ON b.slot_id = a.slot_id
+LEFT JOIN feedback f           ON f.booking_id = b.booking_id
+GROUP BY u.user_id, u.first_name, u.last_name;
+
 -- Stored procedures
 DROP PROCEDURE IF EXISTS sp_volunteer_hours_report;
 DROP PROCEDURE IF EXISTS sp_top_subjects;
+DROP PROCEDURE IF EXISTS sp_process_import;
 
 DELIMITER //
 
@@ -106,6 +120,118 @@ BEGIN
     FROM v_most_requested_subjects
     ORDER BY total_bookings DESC
     LIMIT p_limit;
+END //
+
+-- Validates and moves the staged CSV rows of ONE import type into the real tables.
+-- Rejected rows are reported with a reason, and every checked row is marked processed.
+CREATE PROCEDURE sp_process_import(IN p_import_type VARCHAR(20))
+BEGIN
+    DECLARE v_total    INT DEFAULT 0;
+    DECLARE v_imported INT DEFAULT 0;
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+
+    IF p_import_type NOT IN ('ClassList', 'SubjectCatalog') THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'Import type must be ClassList or SubjectCatalog';
+    END IF;
+
+    START TRANSACTION;
+
+    SELECT COUNT(*) INTO v_total
+    FROM import_staging
+    WHERE import_type = p_import_type AND is_processed = 0
+    FOR UPDATE;
+
+    -- One verdict per staged row: reason is NULL when the row is valid.
+    DROP TEMPORARY TABLE IF EXISTS tmp_import_check;
+    CREATE TEMPORARY TABLE tmp_import_check AS
+    SELECT st.staging_id,
+           CASE
+             WHEN p_import_type = 'SubjectCatalog' THEN
+               CASE
+                 WHEN st.subject_code IS NULL OR TRIM(st.subject_code) = ''
+                   OR st.subject_name IS NULL OR TRIM(st.subject_name) = ''
+                   OR st.department   IS NULL OR TRIM(st.department)   = ''
+                      THEN 'Missing subject code, name, or department'
+                 WHEN EXISTS (SELECT 1 FROM subjects s
+                              WHERE s.subject_code = st.subject_code)
+                      THEN 'Subject code already exists'
+                 WHEN EXISTS (SELECT 1 FROM import_staging d
+                              WHERE d.import_type = 'SubjectCatalog' AND d.is_processed = 0
+                                AND d.subject_code = st.subject_code
+                                AND d.staging_id < st.staging_id)
+                      THEN 'Duplicate subject code in this file'
+                 ELSE NULL
+               END
+             ELSE
+               CASE
+                 WHEN st.school_id  IS NULL OR TRIM(st.school_id)  = ''
+                   OR st.first_name IS NULL OR TRIM(st.first_name) = ''
+                   OR st.last_name  IS NULL OR TRIM(st.last_name)  = ''
+                   OR st.email      IS NULL OR TRIM(st.email)      = ''
+                      THEN 'Missing school ID, name, or email'
+                 WHEN st.email NOT LIKE '%_@_%._%'
+                      THEN 'Invalid email format'
+                 WHEN EXISTS (SELECT 1 FROM users u
+                              WHERE u.email = st.email OR u.school_id = st.school_id)
+                      THEN 'Email or school ID already registered'
+                 WHEN EXISTS (SELECT 1 FROM import_staging d
+                              WHERE d.import_type = 'ClassList' AND d.is_processed = 0
+                                AND d.staging_id < st.staging_id
+                                AND (d.email = st.email OR d.school_id = st.school_id))
+                      THEN 'Duplicate row in this file'
+                 ELSE NULL
+               END
+           END AS reason
+    FROM import_staging st
+    WHERE st.import_type = p_import_type AND st.is_processed = 0;
+
+    -- Result set 1: the rejected rows and why
+    SELECT st.staging_id,
+           CONCAT_WS(' / ', st.school_id, st.email, st.subject_code) AS rejected_row,
+           c.reason
+    FROM tmp_import_check c
+    JOIN import_staging st ON st.staging_id = c.staging_id
+    WHERE c.reason IS NOT NULL
+    ORDER BY st.staging_id;
+
+    -- Move only the valid rows into the real tables
+    IF p_import_type = 'SubjectCatalog' THEN
+        INSERT INTO subjects (subject_code, subject_name, department)
+        SELECT TRIM(st.subject_code), TRIM(st.subject_name), TRIM(st.department)
+        FROM import_staging st
+        JOIN tmp_import_check c ON c.staging_id = st.staging_id
+        WHERE c.reason IS NULL;
+    ELSE
+        INSERT INTO users (role_id, school_id, first_name, last_name, email, password_hash)
+        SELECT (SELECT role_id FROM roles WHERE role_name = 'Tutee'),
+               TRIM(st.school_id), TRIM(st.first_name), TRIM(st.last_name), TRIM(st.email),
+               'IMPORTED_RESET_REQUIRED'
+        FROM import_staging st
+        JOIN tmp_import_check c ON c.staging_id = st.staging_id
+        WHERE c.reason IS NULL;
+    END IF;
+    SET v_imported = ROW_COUNT();
+
+    -- Every checked row is now handled
+    UPDATE import_staging st
+    JOIN tmp_import_check c ON c.staging_id = st.staging_id
+    SET st.is_processed = 1;
+
+    DROP TEMPORARY TABLE tmp_import_check;
+
+    COMMIT;
+
+    -- Result set 2: summary
+    SELECT p_import_type AS import_type,
+           v_total AS rows_checked,
+           v_imported AS rows_imported,
+           v_total - v_imported AS rows_rejected;
 END //
 
 DELIMITER ;

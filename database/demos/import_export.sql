@@ -23,45 +23,11 @@ IGNORE 1 LINES
 SET email       = TRIM(TRAILING '\r' FROM @email),
     import_type = 'ClassList';
 
--- STEP 2: show which rows will be rejected, and why
-SELECT st.subject_code AS rejected_row, 'Subject code already exists' AS reason
-FROM import_staging st
-JOIN subjects s ON s.subject_code = st.subject_code
-WHERE st.import_type = 'SubjectCatalog' AND st.is_processed = 0
-UNION ALL
-SELECT st.email, 'Invalid email format'
-FROM import_staging st
-WHERE st.import_type = 'ClassList' AND st.is_processed = 0
-  AND st.email NOT LIKE '%_@_%._%'
-UNION ALL
-SELECT st.email, 'Email or school ID already registered'
-FROM import_staging st
-JOIN users u ON u.email = st.email OR u.school_id = st.school_id
-WHERE st.import_type = 'ClassList' AND st.is_processed = 0;
+-- STEP 2: validate and move the rows (shows the rejected rows, then a summary)
+CALL sp_process_import('SubjectCatalog');
+CALL sp_process_import('ClassList');
 
--- STEP 3: move only the valid rows into the real tables
-INSERT INTO subjects (subject_code, subject_name, department)
-SELECT st.subject_code, st.subject_name, st.department
-FROM import_staging st
-WHERE st.import_type = 'SubjectCatalog'
-  AND st.is_processed = 0
-  AND NOT EXISTS (SELECT 1 FROM subjects s WHERE s.subject_code = st.subject_code);
-
-INSERT INTO users (role_id, school_id, first_name, last_name, email, password_hash)
-SELECT (SELECT role_id FROM roles WHERE role_name = 'Tutee'),
-       st.school_id, st.first_name, st.last_name, st.email,
-       'IMPORTED_RESET_REQUIRED'
-FROM import_staging st
-WHERE st.import_type = 'ClassList'
-  AND st.is_processed = 0
-  AND st.email LIKE '%_@_%._%'
-  AND NOT EXISTS (SELECT 1 FROM users u
-                  WHERE u.email = st.email OR u.school_id = st.school_id);
-
--- STEP 4: mark every staged row as processed
-UPDATE import_staging SET is_processed = 1 WHERE is_processed = 0;
-
--- STEP 5: verify (expect 2 subjects and 2 tutees)
+-- STEP 3: verify (expect 2 subjects and 2 tutees)
 SELECT COUNT(*) AS imported_subjects
 FROM subjects WHERE subject_code IN ('CHEM101', 'ECON101');
 SELECT COUNT(*) AS imported_tutees
